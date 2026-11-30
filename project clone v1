@@ -52,6 +52,7 @@ local screenGui
 local scrollFrame
 local uiListLayout
 local mainFrame
+local externalToggleBtn
 local uiScale
 
 local function safeGetGuiParent()
@@ -94,6 +95,12 @@ local function setBtnActiveState(btn, isActive)
 	end
 end
 
+local function setMainUiOpen(isOpen)
+	if isScriptDestroyed or not mainFrame then return end
+	mainFrame.Visible = isOpen
+	setBtnActiveState(externalToggleBtn, isOpen)
+end
+
 local function updateCanvasSize()
 	if scrollFrame and uiListLayout then
 		scrollFrame.CanvasSize = UDim2.new(0, 0, 0, uiListLayout.AbsoluteContentSize.Y + 10)
@@ -122,8 +129,11 @@ local function resetCameraToLocal()
 	end
 end
 
-local function stopPossessingClone(restoreLocal)
+local function stopPossessingClone(restoreLocal, keepCurrentClonePos)
+	local previousEntry = possessedEntryRef
 	possessedCloneId = nil
+	possessedEntryRef = nil
+
 	if possessedBtnRef then
 		setBtnActiveState(possessedBtnRef, false)
 		possessedBtnRef = nil
@@ -137,18 +147,29 @@ local function stopPossessingClone(restoreLocal)
 		possessJumpConn = nil
 	end
 
-	if possessedEntryRef and possessedEntryRef.root and possessedEntryRef.root.Parent then
-		pcall(function()
-			possessedEntryRef.root.Anchored = true
-		end)
-		if possessedEntryRef.humanoid then
+	if previousEntry then
+		if previousEntry.walkTrack and previousEntry.walkTrack.IsPlaying then
+			pcall(function() previousEntry.walkTrack:Stop(0.1) end)
+		end
+		if previousEntry.idleTrack and not previousEntry.idleTrack.IsPlaying then
+			pcall(function() previousEntry.idleTrack:Play(0.1) end)
+		end
+		if previousEntry.root and previousEntry.root.Parent then
 			pcall(function()
-				possessedEntryRef.humanoid.WalkSpeed = 0
-				possessedEntryRef.humanoid.JumpPower = 0
+				if not keepCurrentClonePos and previousEntry.savedCloneCFrame then
+					previousEntry.root.CFrame = previousEntry.savedCloneCFrame
+				end
+				previousEntry.root.Anchored = true
 			end)
 		end
+		if previousEntry.humanoid then
+			pcall(function()
+				previousEntry.humanoid.WalkSpeed = 0
+				previousEntry.humanoid.JumpPower = 0
+			end)
+		end
+		previousEntry.savedCloneCFrame = nil
 	end
-	possessedEntryRef = nil
 
 	local char = LocalPlayer.Character
 	local localRoot = char and char:FindFirstChild("HumanoidRootPart")
@@ -168,11 +189,14 @@ local function stopPossessingClone(restoreLocal)
 
 	if localHum then
 		pcall(function()
+			localHum.PlatformStand = false
 			localHum.WalkSpeed = 16
 			localHum.JumpPower = 50
 			localHum.UseJumpPower = true
 		end)
 	end
+
+	resetCameraToLocal()
 end
 
 local function getAnimId(character, humanoid, animType, fallbackR15, fallbackR6)
@@ -290,11 +314,10 @@ local function removeCloneById(cloneId)
 	for i = #clones, 1, -1 do
 		local entry = clones[i]
 		if entry.id == cloneId then
-			if activeCamCloneId == cloneId then
-				resetCameraToLocal()
-			end
 			if possessedCloneId == cloneId then
-				stopPossessingClone(true)
+				stopPossessingClone(true, true)
+			elseif activeCamCloneId == cloneId then
+				resetCameraToLocal()
 			end
 			if entry.idleConn then
 				entry.idleConn:Disconnect()
@@ -318,9 +341,11 @@ local function removeCloneById(cloneId)
 end
 
 local function clearAllClones()
-	resetCameraToLocal()
-	stopPossessingClone(true)
-	possessedEntryRef = nil
+	if possessedCloneId then
+		stopPossessingClone(true, true)
+	else
+		resetCameraToLocal()
+	end
 
 	for i = #clones, 1, -1 do
 		local entry = clones[i]
@@ -373,13 +398,37 @@ end
 local function swapPositionWithClone(entry)
 	local char = LocalPlayer.Character
 	local localRoot = char and char:FindFirstChild("HumanoidRootPart")
+	local localHum = char and char:FindFirstChildOfClass("Humanoid")
 	local cloneRoot = entry.root
 	if not localRoot or not cloneRoot then return end
 
-	local wasCloneAnchored = cloneRoot.Anchored
-	local wasLocalAnchored = localRoot.Anchored
+	local wasPossessingThis = (possessedCloneId == entry.id)
 
-	local oldLocalCF = localRoot.CFrame
+	if wasPossessingThis then
+		-- Encerra possessão sem sobrescrever a posição atual da troca
+		possessedCloneId = nil
+		possessedEntryRef = nil
+		if possessedBtnRef then
+			setBtnActiveState(possessedBtnRef, false)
+			possessedBtnRef = nil
+		end
+		if possessLoopConn then
+			possessLoopConn:Disconnect()
+			possessLoopConn = nil
+		end
+		if possessJumpConn then
+			possessJumpConn:Disconnect()
+			possessJumpConn = nil
+		end
+		if entry.walkTrack and entry.walkTrack.IsPlaying then
+			pcall(function() entry.walkTrack:Stop(0.1) end)
+		end
+		if entry.idleTrack and not entry.idleTrack.IsPlaying then
+			pcall(function() entry.idleTrack:Play(0.1) end)
+		end
+	end
+
+	local oldLocalCF = (wasPossessingThis and possessedSavedLocalCFrame) or localRoot.CFrame
 	local oldCloneCF = cloneRoot.CFrame
 
 	pcall(function()
@@ -387,9 +436,21 @@ local function swapPositionWithClone(entry)
 		cloneRoot.Anchored = true
 		localRoot.CFrame = oldCloneCF
 		cloneRoot.CFrame = oldLocalCF
-		localRoot.Anchored = wasLocalAnchored
-		cloneRoot.Anchored = wasCloneAnchored
+		localRoot.Anchored = false
+		if localHum then
+			localHum.PlatformStand = false
+			localHum.WalkSpeed = 16
+			localHum.JumpPower = 50
+			localHum.UseJumpPower = true
+		end
 	end)
+
+	possessedSavedLocalCFrame = nil
+	possessedSavedLocalAnchored = nil
+	resetCameraToLocal()
+
+	-- Fecha a interface ao realizar a troca de posição
+	setMainUiOpen(false)
 end
 
 local function toggleViewClone(entry, camBtn)
@@ -431,7 +492,8 @@ end
 
 local function togglePossessClone(entry, possessBtn)
 	if possessedCloneId == entry.id then
-		stopPossessingClone(true)
+		-- Ao sair da possessão: mantém onde o clone parou, restaura personagem e devolve câmera para você
+		stopPossessingClone(true, true)
 		return
 	end
 
@@ -444,7 +506,7 @@ local function togglePossessClone(entry, possessBtn)
 	if not localRoot or not cloneRoot or not cloneHum then return end
 
 	if possessedCloneId then
-		stopPossessingClone(true)
+		stopPossessingClone(true, true)
 	end
 
 	possessedCloneId = entry.id
@@ -452,9 +514,9 @@ local function togglePossessClone(entry, possessBtn)
 	possessedBtnRef = possessBtn
 	possessedSavedLocalCFrame = localRoot.CFrame
 	possessedSavedLocalAnchored = localRoot.Anchored
+	entry.savedCloneCFrame = cloneRoot.CFrame
 	setBtnActiveState(possessBtn, true)
 
-	-- Mantém o personagem local ancorado sem zerar WalkSpeed para não travar o analógico touch no mobile
 	pcall(function()
 		localRoot.Anchored = true
 		if localHum then
@@ -462,13 +524,17 @@ local function togglePossessClone(entry, possessBtn)
 		end
 	end)
 
-	-- Ancora o clone para controle posicional estável sem bugar física ou empurrões
 	pcall(function()
 		cloneRoot.Anchored = true
 		cloneHum.WalkSpeed = CLONE_WALK_SPEED
 		cloneHum.JumpPower = CLONE_JUMP_POWER
 		cloneHum.UseJumpPower = true
 	end)
+
+	if activeCamBtnRef then
+		setBtnActiveState(activeCamBtnRef, false)
+		activeCamBtnRef = nil
+	end
 
 	local cam = Workspace.CurrentCamera
 	if cam then
@@ -491,7 +557,7 @@ local function togglePossessClone(entry, possessBtn)
 
 	possessLoopConn = RunService.RenderStepped:Connect(function(dt)
 		if isScriptDestroyed or possessedCloneId ~= entry.id or not entry.model or not entry.model.Parent or not entry.root then
-			stopPossessingClone(true)
+			stopPossessingClone(true, true)
 			return
 		end
 
@@ -504,16 +570,6 @@ local function togglePossessClone(entry, possessBtn)
 		local worldMove = Vector3.zero
 
 		if rawMove.Magnitude > 0.05 then
-			-- Converte o vetor do analógico/teclado em relação à orientação da câmera
-			local camLook = activeCam.CFrame.LookVector
-			local camRight = activeCam.CFrame.RightVector
-			local flatLook = Vector3.new(camLook.X, 0, camLook.Z)
-			local flatRight = Vector3.new(camRight.X, 0, camRight.Z)
-
-			if flatLook.Magnitude > 0.001 then flatLook = flatLook.Unit end
-			if flatRight.Magnitude > 0.001 then flatRight = flatRight.Unit end
-
-			-- MoveDirection já vem em espaço mundo do Roblox, mas normalizamos no plano XZ
 			local flatMove = Vector3.new(rawMove.X, 0, rawMove.Z)
 			if flatMove.Magnitude > 0.001 then
 				worldMove = flatMove.Unit
@@ -527,7 +583,6 @@ local function togglePossessClone(entry, possessBtn)
 			nextPos = nextPos + (worldMove * CLONE_WALK_SPEED * dt)
 		end
 
-		-- Gravidade e detecção de chão simples para o clone andar em superfícies e escadas
 		if not isGrounded or verticalVel > 0 then
 			verticalVel = verticalVel - (gravity * dt)
 			nextPos = nextPos + Vector3.new(0, verticalVel * dt, 0)
@@ -727,6 +782,7 @@ local function spawnNewClone()
 		walkTrack = nil,
 		idleConn = nil,
 		rowFrame = nil,
+		savedCloneCFrame = nil,
 	}
 
 	setupCloneAnimations(entry, character)
@@ -738,7 +794,7 @@ if charAddedConn then
 	charAddedConn:Disconnect()
 end
 charAddedConn = LocalPlayer.CharacterAdded:Connect(function(newChar)
-	stopPossessingClone(false)
+	stopPossessingClone(false, true)
 	activeCamCloneId = nil
 	if activeCamBtnRef then
 		setBtnActiveState(activeCamBtnRef, false)
@@ -778,7 +834,7 @@ screenGui:SetAttribute("SPWN_ManagedScriptID", "ProjectCloneV1_001")
 screenGui:SetAttribute("SPWN_ManagedScriptName", "PROJECT Clone V1")
 screenGui:SetAttribute("SPWN_ManagedScriptCategory", "UTILS")
 
-local externalToggleBtn = Instance.new("ImageButton")
+externalToggleBtn = Instance.new("ImageButton")
 externalToggleBtn.Name = "OpenToggleButton"
 externalToggleBtn.Size = UDim2.new(0, 54, 0, 54)
 externalToggleBtn.Position = UDim2.new(0.08, 0, 0.22, 0)
@@ -884,8 +940,7 @@ externalToggleBtn.MouseButton1Click:Connect(function()
 	pendingToggleTask = task.delay(DOUBLE_CLICK_WINDOW, function()
 		pendingToggleTask = nil
 		if isScriptDestroyed or not mainFrame then return end
-		mainFrame.Visible = not mainFrame.Visible
-		setBtnActiveState(externalToggleBtn, mainFrame.Visible)
+		setMainUiOpen(not mainFrame.Visible)
 	end)
 end)
 
@@ -896,4 +951,3 @@ end)
 clearAllBtn.MouseButton1Click:Connect(function()
 	clearAllClones()
 end)
-
