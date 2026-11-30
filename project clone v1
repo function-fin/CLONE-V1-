@@ -1,12 +1,8 @@
--- PROJECT Clone V1 | Inicia Fechado + Marcador 3 Studs + Destruição 100% no Duplo Clique
--- Integrado ao Manager (SPWN_ManagedScriptID / Name / Category)
--- + Adaptação Automática de Escala (+70% no PC / Padrão no Mobile)
-
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local CoreGui = game:GetService("CoreGui")
 local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService") -- NOVO
+local UserInputService = game:GetService("UserInputService")
 
 local LocalPlayer = Players.LocalPlayer
 while not LocalPlayer do
@@ -14,7 +10,6 @@ while not LocalPlayer do
 	LocalPlayer = Players.LocalPlayer
 end
 
--- IDs configurados (ícones puros sem borda/fundo)
 local ICON_TOGGLE_UI   = "rbxassetid://134226516853003"
 local ICON_SWAP_POS     = "rbxassetid://110701163516031"
 local ICON_VIEW_CAM     = "rbxassetid://126244454531705"
@@ -31,22 +26,20 @@ local TRANSPARENCY_NORMAL = 0
 local TRANSPARENCY_ACTIVE = 0.45
 local DOUBLE_CLICK_WINDOW = 0.35
 
--- =========================================================
--- CONFIGURAÇÃO DE ESCALA AUTOMÁTICA
--- =========================================================
 local PC_SCALE = 1.7      -- +70% no PC
 local MOBILE_SCALE = 1.0  -- Padrão no Mobile
--- =========================================================
 
 local clones = {}
 local nextCloneIndex = 1
 local activeCamCloneId = nil
 local activeCamBtnRef = nil
 local possessedCloneId = nil
+local possessedEntryRef = nil
 local possessedBtnRef = nil
 local possessedSavedLocalCFrame = nil
 local possessedSavedLocalAnchored = nil
 local possessLoopConn = nil
+local possessJumpConn = nil
 local camDiedConn = nil
 local charAddedConn = nil
 local layoutConn = nil
@@ -56,7 +49,7 @@ local screenGui
 local scrollFrame
 local uiListLayout
 local mainFrame
-local uiScale -- NOVO
+local uiScale
 
 local function safeGetGuiParent()
 	local ok1, res1 = pcall(function()
@@ -83,9 +76,6 @@ local function safeGetGuiParent()
 	return playerGui
 end
 
--- =========================================================
--- ATUALIZAÇÃO AUTOMÁTICA DE ESCALA
--- =========================================================
 local function updateUIScale()
 	if not uiScale then return end
 	if UserInputService.TouchEnabled then
@@ -94,7 +84,6 @@ local function updateUIScale()
 		uiScale.Scale = PC_SCALE
 	end
 end
--- =========================================================
 
 local function setBtnActiveState(btn, isActive)
 	if btn and btn.Parent then
@@ -140,6 +129,24 @@ local function stopPossessingClone(restoreLocal)
 		possessLoopConn:Disconnect()
 		possessLoopConn = nil
 	end
+	if possessJumpConn then
+		possessJumpConn:Disconnect()
+		possessJumpConn = nil
+	end
+
+	-- Reancora o clone e zera velocidades
+	if possessedEntryRef and possessedEntryRef.root and possessedEntryRef.root.Parent then
+		pcall(function()
+			possessedEntryRef.root.Anchored = true
+		end)
+		if possessedEntryRef.humanoid then
+			pcall(function()
+				possessedEntryRef.humanoid.WalkSpeed = 0
+				possessedEntryRef.humanoid.JumpPower = 0
+			end)
+		end
+	end
+	possessedEntryRef = nil
 
 	local char = LocalPlayer.Character
 	local localRoot = char and char:FindFirstChild("HumanoidRootPart")
@@ -310,6 +317,7 @@ end
 local function clearAllClones()
 	resetCameraToLocal()
 	stopPossessingClone(true)
+	possessedEntryRef = nil
 
 	for i = #clones, 1, -1 do
 		local entry = clones[i]
@@ -421,12 +429,6 @@ end
 local function togglePossessClone(entry, possessBtn)
 	if possessedCloneId == entry.id then
 		stopPossessingClone(true)
-		if entry.walkTrack and entry.walkTrack.IsPlaying then
-			pcall(function() entry.walkTrack:Stop(0.1) end)
-		end
-		if entry.idleTrack and not entry.idleTrack.IsPlaying then
-			pcall(function() entry.idleTrack:Play(0.1) end)
-		end
 		return
 	end
 
@@ -443,6 +445,7 @@ local function togglePossessClone(entry, possessBtn)
 	end
 
 	possessedCloneId = entry.id
+	possessedEntryRef = entry
 	possessedBtnRef = possessBtn
 	possessedSavedLocalCFrame = localRoot.CFrame
 	possessedSavedLocalAnchored = localRoot.Anchored
@@ -450,11 +453,17 @@ local function togglePossessClone(entry, possessBtn)
 
 	pcall(function()
 		localRoot.Anchored = true
-		cloneRoot.Anchored = true
 		if localHum then
 			localHum.WalkSpeed = 0
 			localHum.JumpPower = 0
 		end
+	end)
+
+	pcall(function()
+		cloneRoot.Anchored = false
+		cloneHum.WalkSpeed = CLONE_WALK_SPEED
+		cloneHum.JumpPower = CLONE_JUMP_POWER
+		cloneHum.UseJumpPower = true
 	end)
 
 	local cam = Workspace.CurrentCamera
@@ -469,27 +478,23 @@ local function togglePossessClone(entry, possessBtn)
 		possessLoopConn = nil
 	end
 
-	local moveSpeed = 16
-	possessLoopConn = RunService.RenderStepped:Connect(function(dt)
+	possessLoopConn = RunService.RenderStepped:Connect(function()
 		if isScriptDestroyed or possessedCloneId ~= entry.id or not entry.model or not entry.model.Parent or not entry.root then
 			stopPossessingClone(true)
 			return
 		end
 
-		local currentChar = LocalPlayer.Character
-		local currentHum = currentChar and currentChar:FindFirstChildOfClass("Humanoid")
-		local activeCam = Workspace.CurrentCamera
-		if not currentHum or not activeCam then return end
+		local currentHum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if not currentHum then return end
 
+		-- Movimento real do clone seguindo o input
 		local moveDir = currentHum.MoveDirection
-		if moveDir.Magnitude > 0.05 then
-			local flatDir = Vector3.new(moveDir.X, 0, moveDir.Z)
-			if flatDir.Magnitude > 0.001 then
-				flatDir = flatDir.Unit
-				local targetPos = entry.root.Position + (flatDir * moveSpeed * dt)
-				local lookTarget = targetPos + flatDir
-				entry.root.CFrame = CFrame.lookAt(targetPos, lookTarget)
-			end
+		pcall(function()
+			entry.humanoid:Move(moveDir, false)
+		end)
+
+		local isMoving = moveDir.Magnitude > 0.05
+		if isMoving then
 			if entry.walkTrack and not entry.walkTrack.IsPlaying then
 				pcall(function() entry.walkTrack:Play(0.1) end)
 			end
@@ -504,6 +509,17 @@ local function togglePossessClone(entry, possessBtn)
 				pcall(function() entry.idleTrack:Play(0.1) end)
 			end
 		end
+	end)
+
+	if possessJumpConn then
+		possessJumpConn:Disconnect()
+	end
+	possessJumpConn = UserInputService.JumpRequest:Connect(function()
+		if possessedCloneId ~= entry.id then return end
+		if not entry.humanoid or not entry.humanoid.Parent then return end
+		pcall(function()
+			entry.humanoid.Jump = true
+		end)
 	end)
 end
 
@@ -609,7 +625,11 @@ local function spawnNewClone()
 			end)
 		elseif desc:IsA("BasePart") then
 			desc.Anchored = false
-			desc.CanCollide = false
+			if desc.Name == "HumanoidRootPart" then
+				desc.CanCollide = false
+			else
+				desc.CanCollide = true
+			end
 			desc.Massless = true
 		end
 	end
@@ -686,25 +706,18 @@ screenGui.ResetOnSpawn = false
 screenGui.DisplayOrder = 999
 screenGui.Parent = parentGui
 
--- =========================================================
--- ESCALA AUTOMÁTICA (CRIADA LOGO APÓS O SCREEN GUI)
--- =========================================================
 uiScale = Instance.new("UIScale")
 uiScale.Parent = screenGui
 updateUIScale()
 
 UserInputService:GetPropertyChangedSignal("TouchEnabled"):Connect(updateUIScale)
--- =========================================================
 
--- =========================================================
--- CONEXÃO COM O MANAGER
--- =========================================================
 screenGui:SetAttribute("SPWN_ManagedScriptID", "ProjectCloneV1_001")
 screenGui:SetAttribute("SPWN_ManagedScriptName", "PROJECT Clone V1")
 screenGui:SetAttribute("SPWN_ManagedScriptCategory", "UTILS")
 
 local externalToggleBtn = Instance.new("ImageButton")
-externalToggleBtn.Name = "OpenToggleButton" -- Nome obrigatório p/ Manager
+externalToggleBtn.Name = "OpenToggleButton"
 externalToggleBtn.Size = UDim2.new(0, 54, 0, 54)
 externalToggleBtn.Position = UDim2.new(0.08, 0, 0.22, 0)
 externalToggleBtn.BackgroundTransparency = 1
@@ -724,7 +737,7 @@ mainFrame.Position = UDim2.new(0.5, -163, 0.5, -128)
 mainFrame.BackgroundColor3 = Color3.fromRGB(6, 6, 6)
 mainFrame.BorderColor3 = Color3.fromRGB(255, 255, 255)
 mainFrame.BorderSizePixel = 2
-mainFrame.Visible = false -- Inicia fechada
+mainFrame.Visible = false
 mainFrame.Active = true
 mainFrame.Draggable = true
 mainFrame.Parent = screenGui
