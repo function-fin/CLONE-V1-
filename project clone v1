@@ -1,3 +1,7 @@
+-- PROJECT Clone V1 | Inicia Fechado + Marcador 3 Studs + Destruição 100% no Duplo Clique
+-- Integrado ao Manager (SPWN_ManagedScriptID / Name / Category)
+-- + Adaptação Automática de Escala (+70% no PC / Padrão no Mobile)
+
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local CoreGui = game:GetService("CoreGui")
@@ -10,6 +14,7 @@ while not LocalPlayer do
 	LocalPlayer = Players.LocalPlayer
 end
 
+-- IDs configurados (ícones puros sem borda/fundo)
 local ICON_TOGGLE_UI   = "rbxassetid://134226516853003"
 local ICON_SWAP_POS     = "rbxassetid://110701163516031"
 local ICON_VIEW_CAM     = "rbxassetid://126244454531705"
@@ -25,6 +30,13 @@ local FALLBACK_WALK_R6  = "rbxassetid://180426354"
 local TRANSPARENCY_NORMAL = 0
 local TRANSPARENCY_ACTIVE = 0.45
 local DOUBLE_CLICK_WINDOW = 0.35
+
+-- =========================================================
+-- CONFIGURAÇÃO DE ESCALA AUTOMÁTICA
+-- =========================================================
+local PC_SCALE = 1.7      -- +70% no PC
+local MOBILE_SCALE = 1.0  -- Padrão no Mobile
+-- =========================================================
 
 local clones = {}
 local nextCloneIndex = 1
@@ -71,6 +83,9 @@ local function safeGetGuiParent()
 	return playerGui
 end
 
+-- =========================================================
+-- ATUALIZAÇÃO AUTOMÁTICA DE ESCALA
+-- =========================================================
 local function updateUIScale()
 	if not uiScale then return end
 	if UserInputService.TouchEnabled then
@@ -79,6 +94,7 @@ local function updateUIScale()
 		uiScale.Scale = PC_SCALE
 	end
 end
+-- =========================================================
 
 local function setBtnActiveState(btn, isActive)
 	if btn and btn.Parent then
@@ -670,12 +686,19 @@ screenGui.ResetOnSpawn = false
 screenGui.DisplayOrder = 999
 screenGui.Parent = parentGui
 
+-- =========================================================
+-- ESCALA AUTOMÁTICA (CRIADA LOGO APÓS O SCREEN GUI)
+-- =========================================================
 uiScale = Instance.new("UIScale")
 uiScale.Parent = screenGui
 updateUIScale()
 
 UserInputService:GetPropertyChangedSignal("TouchEnabled"):Connect(updateUIScale)
+-- =========================================================
 
+-- =========================================================
+-- CONEXÃO COM O MANAGER
+-- =========================================================
 screenGui:SetAttribute("SPWN_ManagedScriptID", "ProjectCloneV1_001")
 screenGui:SetAttribute("SPWN_ManagedScriptName", "PROJECT Clone V1")
 screenGui:SetAttribute("SPWN_ManagedScriptCategory", "UTILS")
