@@ -40,7 +40,6 @@ local possessedCloneId = nil
 local possessedEntryRef = nil
 local possessedBtnRef = nil
 local possessedSavedLocalCFrame = nil
-local possessedSavedLocalAnchored = nil
 local possessLoopConn = nil
 local possessJumpConn = nil
 local camDiedConn = nil
@@ -101,6 +100,50 @@ local function setMainUiOpen(isOpen)
 	setBtnActiveState(externalToggleBtn, isOpen)
 end
 
+local function triggerExternalCloseUi()
+	if isScriptDestroyed or not mainFrame then return end
+	if mainFrame.Visible then
+		setMainUiOpen(false)
+	end
+end
+
+local function zeroCharacterVelocities(char, root)
+	if root then
+		pcall(function()
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end)
+	end
+	if char then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				pcall(function()
+					part.AssemblyLinearVelocity = Vector3.zero
+					part.AssemblyAngularVelocity = Vector3.zero
+				end)
+			end
+		end
+	end
+end
+
+local function stopCharacterRunningInPlace(char, hum, root, freezeMovement)
+	zeroCharacterVelocities(char, root)
+	if hum then
+		pcall(function()
+			hum.PlatformStand = false
+			hum:Move(Vector3.zero, false)
+			if freezeMovement then
+				hum.WalkSpeed = 0
+				hum.JumpPower = 0
+			else
+				hum.WalkSpeed = 16
+				hum.JumpPower = 50
+				hum.UseJumpPower = true
+			end
+		end)
+	end
+end
+
 local function updateCanvasSize()
 	if scrollFrame and uiListLayout then
 		scrollFrame.CanvasSize = UDim2.new(0, 0, 0, uiListLayout.AbsoluteContentSize.Y + 10)
@@ -159,11 +202,14 @@ local function stopPossessingClone(restoreLocal, keepCurrentClonePos)
 				if not keepCurrentClonePos and previousEntry.savedCloneCFrame then
 					previousEntry.root.CFrame = previousEntry.savedCloneCFrame
 				end
+				previousEntry.root.AssemblyLinearVelocity = Vector3.zero
+				previousEntry.root.AssemblyAngularVelocity = Vector3.zero
 				previousEntry.root.Anchored = true
 			end)
 		end
 		if previousEntry.humanoid then
 			pcall(function()
+				previousEntry.humanoid:Move(Vector3.zero, false)
 				previousEntry.humanoid.WalkSpeed = 0
 				previousEntry.humanoid.JumpPower = 0
 			end)
@@ -177,25 +223,16 @@ local function stopPossessingClone(restoreLocal, keepCurrentClonePos)
 
 	if restoreLocal and localRoot then
 		pcall(function()
-			localRoot.Anchored = possessedSavedLocalAnchored or false
+			localRoot.Anchored = false
 			if possessedSavedLocalCFrame then
 				localRoot.CFrame = possessedSavedLocalCFrame
 			end
 		end)
+		-- Para qualquer corrida parada e deixa cair normalmente se estiver no ar
+		stopCharacterRunningInPlace(char, localHum, localRoot, false)
 	end
 
 	possessedSavedLocalCFrame = nil
-	possessedSavedLocalAnchored = nil
-
-	if localHum then
-		pcall(function()
-			localHum.PlatformStand = false
-			localHum.WalkSpeed = 16
-			localHum.JumpPower = 50
-			localHum.UseJumpPower = true
-		end)
-	end
-
 	resetCameraToLocal()
 end
 
@@ -405,7 +442,6 @@ local function swapPositionWithClone(entry)
 	local wasPossessingThis = (possessedCloneId == entry.id)
 
 	if wasPossessingThis then
-		-- Encerra possessão sem sobrescrever a posição atual da troca
 		possessedCloneId = nil
 		possessedEntryRef = nil
 		if possessedBtnRef then
@@ -432,25 +468,19 @@ local function swapPositionWithClone(entry)
 	local oldCloneCF = cloneRoot.CFrame
 
 	pcall(function()
-		localRoot.Anchored = true
 		cloneRoot.Anchored = true
+		localRoot.Anchored = false
 		localRoot.CFrame = oldCloneCF
 		cloneRoot.CFrame = oldLocalCF
-		localRoot.Anchored = false
-		if localHum then
-			localHum.PlatformStand = false
-			localHum.WalkSpeed = 16
-			localHum.JumpPower = 50
-			localHum.UseJumpPower = true
-		end
 	end)
 
-	possessedSavedLocalCFrame = nil
-	possessedSavedLocalAnchored = nil
-	resetCameraToLocal()
+	-- Para corrida parada, zera impulso e permite cair normalmente se estiver no ar
+	stopCharacterRunningInPlace(char, localHum, localRoot, false)
+	zeroCharacterVelocities(entry.model, cloneRoot)
 
-	-- Fecha a interface ao realizar a troca de posição
-	setMainUiOpen(false)
+	possessedSavedLocalCFrame = nil
+	resetCameraToLocal()
+	triggerExternalCloseUi()
 end
 
 local function toggleViewClone(entry, camBtn)
@@ -491,8 +521,9 @@ local function toggleViewClone(entry, camBtn)
 end
 
 local function togglePossessClone(entry, possessBtn)
+	triggerExternalCloseUi()
+
 	if possessedCloneId == entry.id then
-		-- Ao sair da possessão: mantém onde o clone parou, restaura personagem e devolve câmera para você
 		stopPossessingClone(true, true)
 		return
 	end
@@ -513,19 +544,16 @@ local function togglePossessClone(entry, possessBtn)
 	possessedEntryRef = entry
 	possessedBtnRef = possessBtn
 	possessedSavedLocalCFrame = localRoot.CFrame
-	possessedSavedLocalAnchored = localRoot.Anchored
 	entry.savedCloneCFrame = cloneRoot.CFrame
 	setBtnActiveState(possessBtn, true)
 
-	pcall(function()
-		localRoot.Anchored = true
-		if localHum then
-			localHum.PlatformStand = false
-		end
-	end)
+	-- Para qualquer corrida parada e zera velocidades do personagem local
+	stopCharacterRunningInPlace(char, localHum, localRoot, true)
 
 	pcall(function()
 		cloneRoot.Anchored = true
+		cloneRoot.AssemblyLinearVelocity = Vector3.zero
+		cloneRoot.AssemblyAngularVelocity = Vector3.zero
 		cloneHum.WalkSpeed = CLONE_WALK_SPEED
 		cloneHum.JumpPower = CLONE_JUMP_POWER
 		cloneHum.UseJumpPower = true
