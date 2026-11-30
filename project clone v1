@@ -29,6 +29,9 @@ local DOUBLE_CLICK_WINDOW = 0.35
 local PC_SCALE = 1.7      -- +70% no PC
 local MOBILE_SCALE = 1.0  -- Padrão no Mobile
 
+local CLONE_WALK_SPEED = 16
+local CLONE_JUMP_POWER = 50
+
 local clones = {}
 local nextCloneIndex = 1
 local activeCamCloneId = nil
@@ -134,7 +137,6 @@ local function stopPossessingClone(restoreLocal)
 		possessJumpConn = nil
 	end
 
-	-- Reancora o clone e zera velocidades
 	if possessedEntryRef and possessedEntryRef.root and possessedEntryRef.root.Parent then
 		pcall(function()
 			possessedEntryRef.root.Anchored = true
@@ -168,6 +170,7 @@ local function stopPossessingClone(restoreLocal)
 		pcall(function()
 			localHum.WalkSpeed = 16
 			localHum.JumpPower = 50
+			localHum.UseJumpPower = true
 		end)
 	end
 end
@@ -451,16 +454,17 @@ local function togglePossessClone(entry, possessBtn)
 	possessedSavedLocalAnchored = localRoot.Anchored
 	setBtnActiveState(possessBtn, true)
 
+	-- Mantém o personagem local ancorado sem zerar WalkSpeed para não travar o analógico touch no mobile
 	pcall(function()
 		localRoot.Anchored = true
 		if localHum then
-			localHum.WalkSpeed = 0
-			localHum.JumpPower = 0
+			localHum.PlatformStand = false
 		end
 	end)
 
+	-- Ancora o clone para controle posicional estável sem bugar física ou empurrões
 	pcall(function()
-		cloneRoot.Anchored = false
+		cloneRoot.Anchored = true
 		cloneHum.WalkSpeed = CLONE_WALK_SPEED
 		cloneHum.JumpPower = CLONE_JUMP_POWER
 		cloneHum.UseJumpPower = true
@@ -478,23 +482,80 @@ local function togglePossessClone(entry, possessBtn)
 		possessLoopConn = nil
 	end
 
-	possessLoopConn = RunService.RenderStepped:Connect(function()
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+	local verticalVel = 0
+	local isGrounded = true
+	local gravity = Workspace.Gravity > 0 and Workspace.Gravity or 196.2
+
+	possessLoopConn = RunService.RenderStepped:Connect(function(dt)
 		if isScriptDestroyed or possessedCloneId ~= entry.id or not entry.model or not entry.model.Parent or not entry.root then
 			stopPossessingClone(true)
 			return
 		end
 
-		local currentHum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-		if not currentHum then return end
+		local currentChar = LocalPlayer.Character
+		local currentHum = currentChar and currentChar:FindFirstChildOfClass("Humanoid")
+		local activeCam = Workspace.CurrentCamera
+		if not currentHum or not activeCam then return end
 
-		-- Movimento real do clone seguindo o input
-		local moveDir = currentHum.MoveDirection
-		pcall(function()
-			entry.humanoid:Move(moveDir, false)
-		end)
+		local rawMove = currentHum.MoveDirection
+		local worldMove = Vector3.zero
 
-		local isMoving = moveDir.Magnitude > 0.05
-		if isMoving then
+		if rawMove.Magnitude > 0.05 then
+			-- Converte o vetor do analógico/teclado em relação à orientação da câmera
+			local camLook = activeCam.CFrame.LookVector
+			local camRight = activeCam.CFrame.RightVector
+			local flatLook = Vector3.new(camLook.X, 0, camLook.Z)
+			local flatRight = Vector3.new(camRight.X, 0, camRight.Z)
+
+			if flatLook.Magnitude > 0.001 then flatLook = flatLook.Unit end
+			if flatRight.Magnitude > 0.001 then flatRight = flatRight.Unit end
+
+			-- MoveDirection já vem em espaço mundo do Roblox, mas normalizamos no plano XZ
+			local flatMove = Vector3.new(rawMove.X, 0, rawMove.Z)
+			if flatMove.Magnitude > 0.001 then
+				worldMove = flatMove.Unit
+			end
+		end
+
+		local currentPos = entry.root.Position
+		local nextPos = currentPos
+
+		if worldMove.Magnitude > 0.001 then
+			nextPos = nextPos + (worldMove * CLONE_WALK_SPEED * dt)
+		end
+
+		-- Gravidade e detecção de chão simples para o clone andar em superfícies e escadas
+		if not isGrounded or verticalVel > 0 then
+			verticalVel = verticalVel - (gravity * dt)
+			nextPos = nextPos + Vector3.new(0, verticalVel * dt, 0)
+		end
+
+		local excludeList = { entry.model }
+		if currentChar then
+			table.insert(excludeList, currentChar)
+		end
+		rayParams.FilterDescendantsInstances = excludeList
+
+		local hipHeight = (cloneHum.HipHeight > 0 and cloneHum.HipHeight) or 2.0
+		local rayOrigin = Vector3.new(nextPos.X, entry.root.Position.Y + 1.0, nextPos.Z)
+		local rayResult = Workspace:Raycast(rayOrigin, Vector3.new(0, -(hipHeight + 2.2), 0), rayParams)
+
+		if rayResult and verticalVel <= 0 then
+			local groundY = rayResult.Position.Y + hipHeight + 0.5
+			if nextPos.Y <= groundY then
+				nextPos = Vector3.new(nextPos.X, groundY, nextPos.Z)
+				verticalVel = 0
+				isGrounded = true
+			end
+		else
+			isGrounded = false
+		end
+
+		if worldMove.Magnitude > 0.001 then
+			entry.root.CFrame = CFrame.lookAt(nextPos, nextPos + worldMove)
 			if entry.walkTrack and not entry.walkTrack.IsPlaying then
 				pcall(function() entry.walkTrack:Play(0.1) end)
 			end
@@ -502,6 +563,7 @@ local function togglePossessClone(entry, possessBtn)
 				pcall(function() entry.idleTrack:Stop(0.1) end)
 			end
 		else
+			entry.root.CFrame = CFrame.new(nextPos) * entry.root.CFrame.Rotation
 			if entry.walkTrack and entry.walkTrack.IsPlaying then
 				pcall(function() entry.walkTrack:Stop(0.1) end)
 			end
@@ -516,10 +578,10 @@ local function togglePossessClone(entry, possessBtn)
 	end
 	possessJumpConn = UserInputService.JumpRequest:Connect(function()
 		if possessedCloneId ~= entry.id then return end
-		if not entry.humanoid or not entry.humanoid.Parent then return end
-		pcall(function()
-			entry.humanoid.Jump = true
-		end)
+		if isGrounded then
+			verticalVel = CLONE_JUMP_POWER
+			isGrounded = false
+		end
 	end)
 end
 
@@ -834,3 +896,4 @@ end)
 clearAllBtn.MouseButton1Click:Connect(function()
 	clearAllClones()
 end)
+
